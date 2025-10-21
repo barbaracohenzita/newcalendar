@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BackBlocks – calendário de trás pra frente</title>
+<style>
+  :root { --bg:#0f1115; --card:#171a21; --ink:#e8eaee; --muted:#a9b2c0; --accent:#6ee7bf; --warn:#ffd166; --danger:#ff6b6b; }
+  *{box-sizing:border-box} body{margin:0;font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial;
+    background:var(--bg);color:var(--ink)}
+  header{padding:20px 16px;border-bottom:1px solid #222}
+  h1{margin:0;font-size:18px}
+  .wrap{max-width:920px;margin:0 auto;padding:20px 16px;display:grid;gap:16px}
+  .card{background:var(--card);border:1px solid #242834;border-radius:14px;padding:16px}
+  label{display:block;font-size:12px;color:var(--muted);margin-bottom:6px}
+  input[type=time], input[type=text], input[type=number]{width:100%;background:#0c0f14;color:var(--ink);border:1px solid #2a2f3a;
+    border-radius:10px;padding:10px 12px}
+  .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+  .steps{display:flex;flex-direction:column;gap:10px}
+  .step{display:grid;grid-template-columns:2fr 110px 36px;gap:8px;align-items:center}
+  .btn{background:#202532;color:var(--ink);border:1px solid #303646;border-radius:10px;padding:10px 12px;cursor:pointer}
+  .btn:hover{background:#262c3a}
+  .btn-accent{background:#1b2a24;border-color:#264e41}
+  .btn-danger{background:#351b1b;border-color:#5a2b2b}
+  .pill{display:inline-block;padding:4px 10px;border-radius:999px;background:#1c2230;border:1px solid #2b3344;color:var(--muted);font-size:12px}
+  .row{display:flex;gap:10px; align-items:center;flex-wrap:wrap}
+  .timeline{height:24px;border-radius:8px;background:#0c0f14;border:1px solid #2a2f3a;overflow:hidden;display:flex}
+  .seg{height:100%}
+  .seg.travel{background:#3b82f6}
+  .seg.prep{background:#f59e0b}
+  .seg.other{background:#6ee7bf}
+  .seg.buffer{background:#9ca3af}
+  .mono{font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace}
+  .key{font-weight:600}
+  small{color:var(--muted)}
+  .list{display:grid;gap:8px}
+  .line{display:flex;justify-content:space-between;border-bottom:1px dashed #2a2f3a;padding:6px 0}
+</style>
+</head>
+<body>
+<header><h1>BackBlocks — planeje de trás pra frente</h1></header>
+<div class="wrap">
+  <div class="card">
+    <div class="grid">
+      <div>
+        <label>Chegar até (hora-limite)</label>
+        <input id="arrive" type="time" value="10:00" step="60">
+      </div>
+      <div>
+        <label>Evento anterior termina às (opcional)</label>
+        <input id="prevEnd" type="time" placeholder="09:00" step="60">
+      </div>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <span class="pill">Dica: adicione passos e o app calcula “começar às”.</span>
+      <button class="btn btn-accent" id="addStep">+ adicionar passo</button>
+      <button class="btn" id="save">salvar</button>
+      <button class="btn" id="load">recarregar</button>
+      <button class="btn btn-danger" id="clear">limpar</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <label>Passos (de trás pra frente — o de cima encosta no evento)</label>
+    <div id="steps" class="steps"></div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <div><span class="key">Começar às:</span> <span id="startAt" class="mono"></span></div>
+      <div><span class="key">Sair de casa às (se houver deslocamento):</span> <span id="leaveAt" class="mono"></span></div>
+      <div><span class="key">Total de preparação:</span> <span id="totalPrep" class="mono"></span></div>
+      <div><span class="key">Tempo livre entre eventos:</span> <span id="freeTime" class="mono"></span></div>
+    </div>
+    <div style="margin-top:12px">
+      <label>Linha do tempo (direita = “chegar até”)</label>
+      <div id="timeline" class="timeline"></div>
+      <small>cores: azul=deslocamento, amarelo=preparo, verde=outros, cinza=buffer (tempo livre)</small>
+    </div>
+    <div style="margin-top:12px" class="list" id="scheduleList"></div>
+  </div>
+</div>
+
+<script>
+  // Utilidades de tempo
+  const toMin = (hhmm) => {
+    if(!hhmm) return null;
+    const [h,m] = hhmm.split(':').map(Number); return h*60+m;
+  };
+  const toHHMM = (min)=> {
+    min = ((min%1440)+1440)%1440;
+    const h=Math.floor(min/60), m=min%60;
+    return `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}`
+  };
+
+  // Estado
+  const stepsEl = document.getElementById('steps');
+  const addStepBtn = document.getElementById('addStep');
+  const arriveEl = document.getElementById('arrive');
+  const prevEndEl = document.getElementById('prevEnd');
+  const startAtEl = document.getElementById('startAt');
+  const leaveAtEl = document.getElementById('leaveAt');
+  const totalPrepEl = document.getElementById('totalPrep');
+  const freeTimeEl = document.getElementById('freeTime');
+  const timelineEl = document.getElementById('timeline');
+  const scheduleListEl = document.getElementById('scheduleList');
+
+  const TYPE_OPTS = [
+    {v:'travel', label:'deslocamento'},
+    {v:'prep', label:'preparo'},
+    {v:'other', label:'outros'}
+  ];
+
+  function stepRow(data={label:'', minutes:10, type:'prep'}) {
+    const row = document.createElement('div'); row.className='step';
+    const name = document.createElement('input'); name.type='text'; name.placeholder='ex: trocar de roupa'; name.value=data.label||'';
+    const mins = document.createElement('input'); mins.type='number'; mins.min='0'; mins.value=data.minutes ?? 10;
+    const select = document.createElement('select');
+    TYPE_OPTS.forEach(o=>{ const op=document.createElement('option'); op.value=o.v; op.textContent=o.label; select.appendChild(op); });
+    select.value = data.type || 'prep';
+    const del = document.createElement('button'); del.className='btn btn-danger'; del.textContent='×';
+
+    const left = document.createElement('div'); left.style.display='contents';
+    left.appendChild(name); 
+    const right = document.createElement('div'); right.style.display='contents';
+    const minsWrap = document.createElement('div'); minsWrap.style.display='grid'; minsWrap.style.gridTemplateColumns='1fr';
+    minsWrap.appendChild(mins);
+    row.replaceChildren(name, mins, del);
+    // Insert select as overlay in label field end
+    row.insertBefore(select, mins);
+
+    // drag reordenar
+    row.draggable = true;
+    row.addEventListener('dragstart', e => { row.classList.add('drag'); e.dataTransfer.setData('text/plain','drag'); window._dragging=row; });
+    row.addEventListener('dragend', ()=> row.classList.remove('drag'));
+    row.addEventListener('dragover', e => { e.preventDefault(); const cur=window._dragging; if(cur && cur!==row){ stepsEl.insertBefore(cur, row); calc(); }});
+
+    [name, mins, select].forEach(el=> el.addEventListener('input', calc));
+    del.onclick = ()=>{ row.remove(); calc(); };
+    row.dataset.type = select.value;
+    select.addEventListener('change', ()=> row.dataset.type = select.value);
+    return row;
+  }
+
+  function getSteps(){
+    const rows = [...stepsEl.querySelectorAll('.step')];
+    return rows.map(r=>({
+      label: r.querySelector('input[type=text]').value || '(sem nome)',
+      minutes: Math.max(0, Number(r.querySelector('input[type=number]').value)||0),
+      type: r.querySelector('select').value
+    }));
+  }
+
+  function renderTimeline(segments, totalSpan){
+    timelineEl.innerHTML='';
+    segments.forEach(s=>{
+      const d = document.createElement('div');
+      d.className = 'seg ' + s.type;
+      d.style.width = (s.minutes/totalSpan*100)+'%';
+      timelineEl.appendChild(d);
+    });
+  }
+
+  function calc(){
+    const arrive = toMin(arriveEl.value);
+    if(arrive==null){ startAtEl.textContent='—'; return; }
+    const prevEnd = toMin(prevEndEl.value);
+
+    const steps = getSteps();
+    // Acumula de trás pra frente
+    let cursor = arrive;
+    const schedule = [];
+    let leaveHome = null;
+    steps.forEach((s, idx)=>{
+      const end = cursor;
+      const start = end - s.minutes;
+      schedule.push({...s, start, end});
+      if(s.type==='travel') leaveHome = start; // o primeiro travel encontrado (mais longe do evento) define sair de casa
+      cursor = start;
+    });
+    schedule.reverse(); // ordenar cronologicamente
+    const startAt = schedule.length ? schedule[0].start : arrive;
+    startAtEl.textContent = toHHMM(startAt);
+    leaveAtEl.textContent = leaveHome!=null ? toHHMM(leaveHome) : '—';
+    totalPrepEl.textContent = (schedule.length? (arrive - startAt):0) + ' min';
+
+    // Tempo livre entre eventos
+    let free = '—';
+    if(prevEnd!=null){
+      const need = arrive - startAt; // total necessário
+      const windowLen = arrive - prevEnd; // janela entre eventos
+      const sobra = windowLen - need;
+      free = (sobra>=0 ? `${sobra} min` : `faltam ${Math.abs(sobra)} min`);
+      // timeline com buffer
+      const segs = [];
+      if(sobra>0) segs.push({type:'buffer', minutes:sobra});
+      schedule.forEach(s=> segs.push({type:s.type, minutes:s.minutes}));
+      renderTimeline(segs, Math.max(windowLen, need));
+    } else {
+      renderTimeline(schedule.map(s=>({type:s.type, minutes:s.minutes})), (arrive-startAt)||1);
+    }
+
+    freeTimeEl.textContent = free;
+
+    // Lista textual
+    scheduleListEl.innerHTML='';
+    schedule.forEach(s=>{
+      const line = document.createElement('div'); line.className='line';
+      line.innerHTML = `<span>${s.label} <small>(${s.minutes} min)</small></span>
+                        <span class="mono">${toHHMM(s.start)}–${toHHMM(s.end)}</span>`;
+      scheduleListEl.appendChild(line);
+    });
+
+    // persistir rascunho
+    const state = { arrive: arriveEl.value, prevEnd: prevEndEl.value,
+                    steps: steps };
+    window.localStorage.setItem('backblocks_v1', JSON.stringify(state));
+  }
+
+  // Botões
+  addStepBtn.onclick = ()=>{
+    stepsEl.prepend(stepRow()); // novo passo encosta no evento
+    calc();
+  };
+  document.getElementById('save').onclick = ()=> { alert('salvo no navegador ✅'); calc(); };
+  document.getElementById('load').onclick = ()=>{
+    const raw = window.localStorage.getItem('backblocks_v1');
+    if(!raw){ alert('nada salvo'); return; }
+    const st = JSON.parse(raw);
+    arriveEl.value = st.arrive || '';
+    prevEndEl.value = st.prevEnd || '';
+    stepsEl.innerHTML='';
+    (st.steps||[]).forEach(s=> stepsEl.appendChild(stepRow(s)));
+    calc();
+  };
+  document.getElementById('clear').onclick = ()=> { stepsEl.innerHTML=''; prevEndEl.value=''; calc(); };
+
+  // Estado inicial (exemplo do seu desenho)
+  stepsEl.appendChild(stepRow({label:'ir de carro', minutes:10, type:'travel'}));
+  stepsEl.appendChild(stepRow({label:'trocar de roupa', minutes:10, type:'prep'}));
+  stepsEl.appendChild(stepRow({label:'escovar dentes', minutes:2, type:'prep'}));
+  stepsEl.appendChild(stepRow({label:'pegar tapetinho', minutes:3, type:'other'}));
+  calc();
+  arriveEl.addEventListener('input', calc);
+  prevEndEl.addEventListener('input', calc);
+</script>
+</body>
+</html>
